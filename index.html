@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>маше</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>html,body{margin:0;height:100%;background:#12041f;overflow:hidden}canvas{display:block;width:100%;height:100%}</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const WORD = "маше ";                 // из этих букв состоит цветок
+// n лепестков: длина, раскрытие, ширина, чашечка, загиб
+const ring = (n,len,open,wid,cup,curl,shift=0) =>
+  Array.from({length:n}, (_,i) => ({phi:i/n*6.283+shift, len, open, wid, cup, curl}));
+const FLOWERS = [
+  { // роза: лепестки по спирали
+    hue:345, sat:90, base:10, range:48, pitch:1.0, y0:-.25, seeds:0, core:0,
+    petals: Array.from({length:26}, (_,i) => { const f=i/25;
+      return {phi:i*2.4, len:.3+.7*f, open:.04+1.15*f, wid:.95-.25*f, cup:.34-.2*f, curl:.55*f*f}; }) },
+  { // ромашка
+    hue:250, sat:30, base:55, range:40, pitch:1.05, y0:-.05, seeds:260, core:.27,
+    petals: [...ring(17,1.05,1.35,.19,.1,.15), ...ring(17,.95,1.2,.18,.1,.1,.18)] },
+  { // лотос: острые лепестки
+    hue:315, sat:75, base:35, range:52, pitch:.85, y0:-.2, seeds:70, core:.15, sharp:true,
+    petals: [...ring(6,.6,.3,.55,.2,.05), ...ring(8,.82,.75,.5,.2,.05,.4), ...ring(10,1,1.2,.45,.2,-.1)] },
+  { // тюльпан: вид почти сбоку
+    hue:18, sat:95, base:22, range:45, pitch:.4, y0:-.5, seeds:0, core:0,
+    petals: [...ring(3,1.05,.6,.7,.1,-.45), ...ring(3,1.12,.75,.75,.1,-.55,1.05)] }
+];
+let skip = 0;                             // тап по экрану = следующий цветок
+const CW = 5, CH = 7, CYCLE = 12;         // размер буквы и длина цикла, сек
+
+window.Telegram?.WebApp?.ready();
+window.Telegram?.WebApp?.expand();
+
+const c = document.getElementById('c'), g = c.getContext('2d');
+let W, H, bg, minis = [], sprites;
+const rand = (a,b) => a + Math.random()*(b-a);
+function makeSprite(hue){                 // маленький цветок из тех же букв
+  const s = document.createElement('canvas'); s.width = s.height = 200;
+  const x = s.getContext('2d');
+  x.font = 'bold 8px monospace';
+  let n = 0;
+  for (let j=-96;j<96;j+=7) for (let i=-96;i<96;i+=5){
+    const d = Math.hypot(i,j), a = Math.atan2(j,i);
+    const edge = 92*(.68+.32*Math.abs(Math.cos(a*2.5)));
+    if (d>edge) continue;
+    x.fillStyle = d<18 ? '#ffd76a' : `hsl(${hue} 70% ${25+45*d/edge}%)`;
+    x.fillText(WORD[n++ % WORD.length], i+100, j+100);
+  }
+  return s;
+}
+function makeBg(){
+  sprites = sprites || [268,285,305].map(makeSprite);
+  bg = g.createRadialGradient(W/2,H/2,0,W/2,H/2,Math.hypot(W,H)/2);
+  bg.addColorStop(0,'#2b0a47'); bg.addColorStop(1,'#0b0216');
+  minis = Array.from({length: 34}, (_,i) => ({
+    x: rand(0,W), y: rand(0,H), s: rand(22,70), sp: sprites[i%3],
+    rot: rand(0,6.28), v: rand(-.25,.25), fall: rand(4,14), ph: rand(0,6.28)
+  }));
+}
+function drawBg(T){
+  g.fillStyle = bg; g.fillRect(0,0,W,H);
+  g.fillStyle = '#e9d5ff';                 // мерцающие звёзды
+  for (let i=0;i<70;i++){
+    g.globalAlpha = .15 + .55*Math.abs(Math.sin(T*.8+i));
+    g.fillRect(rnd(i)*W, rnd(i+99)*H, 1.5, 1.5);
+  }
+  for (const m of minis){
+    const y = (m.y + T*m.fall) % (H+m.s*2) - m.s;
+    g.save();
+    g.translate(m.x + Math.sin(T*.5+m.ph)*14, y);
+    g.rotate(m.rot + T*m.v);
+    g.globalAlpha = .35 + .2*Math.sin(T*1.3+m.ph);
+    g.drawImage(m.sp, -m.s/2, -m.s/2, m.s, m.s);
+    g.restore();
+  }
+}
+function resize(){
+  const d = devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  c.width = W*d; c.height = H*d;
+  g.setTransform(d,0,0,d,0,0);
+  makeBg();
+}
+addEventListener('resize', resize); resize();
+
+const clamp = x => Math.max(0, Math.min(1, x));
+const ease = x => { x = clamp(x); return x*x*(3-2*x); };
+const rnd = n => { const s = Math.sin(n*127.1)*43758.5453; return s - Math.floor(s); };
+
+function frame(ms){
+  const time = ms/1000 + skip;
+  const t = time % CYCLE;
+  const F = FLOWERS[Math.floor(time/CYCLE) % FLOWERS.length];
+  const bloom = ease((t-.3)/4.5);          // раскрытие
+  const burst = ease((t-9.5)/2.5);         // разлёт в конце
+  const yaw = t*.35, pitch = F.pitch;
+  const size = Math.min(W,H)*.43*(.15+.85*ease(t/3));
+  const cells = new Map();                 // z-buffer: клетка -> ближайшая точка
+
+  // стебель и листья (depth -99: всегда позади цветка)
+  const top = H/2 - F.y0*Math.cos(F.pitch)*size;
+  const grow = ease(t/3), sway = Math.sin(ms/900)*6;
+  const dot = (x,y,color) => {
+    const cx = Math.floor(x/CW), cy = Math.floor(y/CH);
+    cells.set(cy*1000+cx, {cx,cy,depth:-99,color});
+  };
+  for (let i=0;i<=90;i++){
+    const k = i/90*grow, x = W/2 + Math.sin(k*3)*14 + sway*k;
+    for (let d=-4;d<=4;d+=4) dot(x+d, top+k*size*1.25, `hsl(130 45% ${24+d}%)`);
+  }
+  [[-1,.5],[1,.75]].forEach(([side,at]) => {
+    const bx = W/2 + Math.sin(at*3)*14 + sway*at, by = top+at*size*1.25;
+    for (let a=0;a<=30;a++) for (let b=-8;b<=8;b++){
+      const u = a/30, w = Math.sin(Math.PI*u)*b/8*size*.14*grow;
+      dot(bx + side*u*size*.6*grow, by - u*u*size*.3*grow + w,
+          `hsl(135 50% ${b===0 ? 48 : 18+u*18}%)`);
+    }
+  });
+
+  F.petals.forEach((P, n) => {
+    const phi = P.phi + yaw, len = P.len;
+    for (let a=0;a<=34;a++) for (let b=0;b<=28;b++){
+      const u = a/34, v = b/14-1;
+      const tilt = .08 + bloom*P.open + P.curl*u*u*bloom;
+      const shape = F.sharp ? Math.sin(Math.PI*u)**.8 : Math.sin(Math.PI*Math.min(.93,u*.82+.08));
+      const wid = len*P.wid*shape*v;
+      const r = u*len*Math.sin(tilt) - v*v*u*len*.12;
+      const x = r*Math.cos(phi) - wid*Math.sin(phi);
+      const z = r*Math.sin(phi) + wid*Math.cos(phi);
+      const y = u*len*Math.cos(tilt) + v*v*u*len*P.cup + F.y0;
+      const depth = y*Math.sin(pitch) + z*Math.cos(pitch);
+      const sx = W/2 + x*size;
+      const sy = H/2 - (y*Math.cos(pitch) - z*Math.sin(pitch))*size;
+      const cx = Math.floor(sx/CW), cy = Math.floor(sy/CH);
+      const key = cy*1000 + cx, old = cells.get(key);
+      if (old && old.depth >= depth) continue;
+      const edge = u>.9 || Math.abs(v)>.86;
+      const vein = Math.abs(Math.sin(v*9))<.22 && u>.3;
+      const light = clamp(.15 + .65*u + .25*Math.cos(phi-2) - (vein?.18:0) + (n%2?.08:0));
+      cells.set(key, {cx,cy,depth,edge,light});
+    }
+  });
+
+  drawBg(ms/1000);
+  g.font = `bold ${CH+1}px monospace`; g.textBaseline = 'top';
+  for (const [key,p] of cells){
+    const angle = rnd(key)*6.283, far = burst*(40+rnd(key+1)*220);
+    const x = p.cx*CW + Math.cos(angle)*far;
+    const y = p.cy*CH + Math.sin(angle)*far;
+    g.globalAlpha = 1-burst;
+    const L = F.base + p.light*F.range + (p.edge?18:0);
+    g.fillStyle = p.color || `hsl(${F.hue} ${F.sat}% ${Math.min(96,L)}%)`;
+    g.fillText(WORD[(p.cx+p.cy*3) % WORD.length], x, y);
+  }
+  // тычинки и искры в центре
+  for (let i=0;i<F.seeds;i++){
+    const rr = Math.sqrt(i/F.seeds)*F.core*size*bloom, a = i*2.4 + yaw;
+    g.globalAlpha = (1-burst)*(.7+.3*Math.sin(ms/200+i));
+    g.fillStyle = i%3 ? '#ffc93c' : '#fff3c4';
+    g.fillText('✦', W/2 + Math.cos(a)*rr - 3,
+      H/2 - (F.y0+.12)*Math.cos(pitch)*size + Math.sin(a)*rr*.6);
+  }
+  g.globalAlpha = 1;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+c.addEventListener('click', () => {
+  const time = performance.now()/1000 + skip;
+  skip += CYCLE - time % CYCLE;
+});
+</script>
+</body>
+</html>
